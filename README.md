@@ -2,7 +2,7 @@
 
 A native **Rust + GTK4** desktop application for managing **Modello ATe (Oberthur / IDEMIA COSMO v7 & v9, Incard CMD-2/CMCC, CardOS)** and **CNS (Carta Nazionale dei Servizi)** smart cards on Linux.
 
-It operates as a lightweight PKCS#11 GUI frontend: at runtime it dynamically loads `libate_pkcs11.so` via `dlopen`/`dlsym`, while also bundling the companion `vendor/ate_pkcs11` crate for Cryptoki v2.40 types and CNS data structures.
+It operates as a lightweight PKCS#11 GUI frontend: at runtime it dynamically loads `libate_pkcs11.so` via `dlopen`/`dlsym`, while depending on the [`smartcard_driver`](https://github.com/corradoproietti/smartcard_driver) crate (`v0.1.0`) for Cryptoki v2.40 types and CNS data structures.
 
 ---
 
@@ -66,7 +66,7 @@ cd smartcard_manager
 cargo run --release
 ```
 
-Note: The crate depends on the bundled local crate at `vendor/ate_pkcs11` at compile time and loads `/usr/local/lib/pkcs11/libate_pkcs11.so` at runtime via `dlopen` (set `ATE_PKCS11_MODULE=/path/to/libate_pkcs11.so` to override). On startup, `SMARTCARD_MANAGER_GUI=1` is set in the process environment.
+Note: The crate depends on [`smartcard_driver`](https://github.com/corradoproietti/smartcard_driver) at compile time for shared Cryptoki v2.40 types and CNS data structures, and loads `/usr/local/lib/pkcs11/libate_pkcs11.so` at runtime via `dlopen` (set `ATE_PKCS11_MODULE=/path/to/libate_pkcs11.so` to override). On startup, `SMARTCARD_MANAGER_GUI=1` is set in the process environment.
 
 ### Build Debian Package (`.deb`)
 ```bash
@@ -89,8 +89,6 @@ smartcard_manager/
 ├── Cargo.lock
 ├── LICENSE
 ├── README.md
-├── vendor/
-│   └── ate_pkcs11/             # Bundled PKCS#11 driver crate (shared types & CNS/APDU helpers)
 ├── resources/
 │   ├── org.smartcard.smartcard_manager.desktop
 │   ├── smartcard-icon-128.png

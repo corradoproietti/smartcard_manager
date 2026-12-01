@@ -14,4 +14,4 @@ gtk4 = "0.9.6"
 glib = "0.20.7"
 x509-parser = "0.16.0"
 chrono = "0.4.39"
-ate_pkcs11 = { path = "vendor/ate_pkcs11" }
+smartcard_driver = { git = "https://github.com/corradoproietti/smartcard_driver", tag = "v0.1.0" }

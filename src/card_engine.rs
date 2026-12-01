@@ -6,11 +6,11 @@ use std::ptr;
 use std::sync::OnceLock;
 use x509_parser::prelude::*;
 
-use ate_pkcs11::apdu::StatusWord;
-pub use ate_pkcs11::card::CardModel;
-use ate_pkcs11::cns::{PersonalData, PersonalDataExtra, PersonalDataVar};
-pub use ate_pkcs11::crypto::sha256;
-use ate_pkcs11::pkcs11::types::*;
+use smartcard_driver::apdu::StatusWord;
+pub use smartcard_driver::card::CardModel;
+use smartcard_driver::cns::{PersonalData, PersonalDataExtra, PersonalDataVar};
+pub use smartcard_driver::crypto::sha256;
+use smartcard_driver::pkcs11::types::*;
 
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
