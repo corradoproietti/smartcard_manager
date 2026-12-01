@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=Gestore Smart Card
+Name[en]=Smart Card Manager
+GenericName=Gestore Smart Card ATe & CNS
+GenericName[en]=ATe & CNS Smart Card Manager
+Comment=Gestione Smart Card Modello ATe e CNS, PIN/PUK, certificati X.509 e firma digitale PAdES (.pdf), CAdES (.p7m) e Detached (.sig)
+Comment[en]=Modello ATe and CNS smart card management, PIN/PUK, X.509 certificates, and PAdES (.pdf), CAdES (.p7m), Detached (.sig) digital signature
+Exec=smartcard_manager
+Icon=smartcard-icon
+Terminal=false
+Type=Application
+Categories=Utility;Security;Settings;
+StartupWMClass=org.smartcard.smartcard_manager
+Keywords=smartcard;cns;ate;firma;pades;cades;p7m;pdf;pin;puk;certificati;signature;token;pkcs11;
+Keywords[en]=smartcard;cns;ate;signature;pades;cades;p7m;pdf;pin;puk;certificates;token;pkcs11;

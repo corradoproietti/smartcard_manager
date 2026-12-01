@@ -1,0 +1,15 @@
+[package]
+name = "ate_pkcs11"
+version = "0.1.0"
+edition = "2024"
+authors = ["Smart Card Suite Maintainers"]
+description = "Native PKCS#11 module for Italian Modello ATe (IDEMIA COSMO v7/v9, Incard, CardOS) & CNS Smart Cards"
+
+[lib]
+name = "ate_pkcs11"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+des = "0.9.0"
+log = "0.4"
+env_logger = "0.11"

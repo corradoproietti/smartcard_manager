@@ -1,0 +1,264 @@
+/* Modern GTK4 Styling for ATe & CNS Smartcard Manager */
+
+window {
+    background-color: @theme_bg_color;
+    color: @theme_fg_color;
+    font-size: 1.0rem;
+}
+
+windowcontrols button.close {
+    background-image: radial-gradient(circle at 50%, @wm_button_close_bg, @wm_button_close_bg 65%, transparent 65%);
+}
+
+windowcontrols button.close:hover {
+    background-image: radial-gradient(circle at 50%, @wm_button_close_hover_bg, @wm_button_close_hover_bg 65%, transparent 65%);
+}
+
+windowcontrols button.close:active {
+    background-image: radial-gradient(circle at 50%, @wm_button_close_active_bg, @wm_button_close_active_bg 65%, transparent 65%);
+}
+
+windowcontrols button.close:backdrop {
+    background-image: radial-gradient(circle at 50%, @wm_icon_unfocused_bg, @wm_icon_unfocused_bg 65%, transparent 65%);
+}
+
+windowcontrols button.maximize:hover,
+windowcontrols button.minimize:hover {
+    background-image: radial-gradient(circle at 50%, @wm_button_hover_bg, @wm_button_hover_bg 65%, transparent 65%);
+}
+
+windowcontrols button.maximize:active,
+windowcontrols button.minimize:active {
+    background-image: radial-gradient(circle at 50%, @wm_button_active_bg, @wm_button_active_bg 65%, transparent 65%);
+}
+
+.main-container {
+    padding: 12px 16px;
+}
+
+/* Status Banner */
+.status-banner {
+    border-radius: 8px;
+    padding: 12px 18px;
+    margin-bottom: 8px;
+    border: 1px solid @borders;
+}
+
+.status-banner-inserted {
+    background-color: alpha(#28a745, 0.12);
+    border-color: #28a745;
+}
+
+.status-banner-absent {
+    background-color: alpha(#dc3545, 0.12);
+    border-color: #dc3545;
+}
+
+.status-banner-noreader {
+    background-color: alpha(#ffc107, 0.12);
+    border-color: #ffc107;
+}
+
+.status-banner-title {
+    font-weight: 700;
+    font-size: 1.1rem;
+}
+
+.status-banner-subtitle {
+    font-size: 0.9rem;
+    opacity: 0.85;
+}
+
+/* Card Containers */
+.card {
+    background-color: @theme_base_color;
+    border: 1px solid @borders;
+    border-radius: 8px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+    margin: 6px;
+}
+
+.card-header {
+    padding: 10px 16px;
+    background-color: alpha(@theme_fg_color, 0.03);
+    border-bottom: 1px solid @borders;
+}
+
+.card-title {
+    font-weight: 700;
+    font-size: 1.05rem;
+}
+
+.card-body {
+    padding: 14px 16px;
+}
+
+/* Info Grid */
+.info-grid {
+    margin: 4px;
+}
+
+.info-label {
+    color: alpha(@theme_fg_color, 0.55);
+    font-weight: 700;
+    font-size: 0.82rem;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    margin-right: 12px;
+}
+
+.info-value {
+    font-size: 0.95rem;
+}
+
+.mono-value {
+    font-family: monospace;
+    font-size: 0.92rem;
+}
+
+/* Action Buttons */
+button.btn-primary {
+    background-color: #0066cc;
+    color: white;
+    font-weight: 600;
+    border-radius: 6px;
+    padding: 8px 18px;
+}
+
+button.btn-primary:hover {
+    background-color: #0052a3;
+}
+
+button.btn-success {
+    background-color: #28a745;
+    color: white;
+    font-weight: 600;
+    border-radius: 6px;
+    padding: 8px 18px;
+}
+
+button.btn-success:hover {
+    background-color: #218838;
+}
+
+button.btn-danger {
+    background-color: #dc3545;
+    color: white;
+    font-weight: 600;
+    border-radius: 6px;
+    padding: 8px 18px;
+}
+
+button.btn-danger:hover {
+    background-color: #c82333;
+}
+
+button.btn-outline {
+    border: 1px solid @borders;
+    background-color: transparent;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-weight: 500;
+}
+
+button.btn-outline:hover {
+    background-color: alpha(@theme_fg_color, 0.05);
+}
+
+/* Badge Tags */
+.badge {
+    padding: 3px 8px;
+    border-radius: 12px;
+    font-size: 0.8rem;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+
+.badge-success {
+    background-color: alpha(#28a745, 0.2);
+    color: #28a745;
+}
+
+.badge-danger {
+    background-color: alpha(#dc3545, 0.2);
+    color: #dc3545;
+}
+
+.badge-info {
+    background-color: alpha(#17a2b8, 0.2);
+    color: #17a2b8;
+}
+
+.badge-warning {
+    background-color: alpha(#ffc107, 0.2);
+    color: #d39e00;
+}
+
+/* Cert List and Item */
+.cert-list-container {
+    border-radius: 6px;
+    background-color: alpha(@theme_fg_color, 0.02);
+}
+
+.cert-item-row {
+    padding: 10px 14px;
+    border-bottom: 1px solid alpha(@borders, 0.5);
+    transition: background-color 0.15s ease;
+}
+
+.cert-item-row:hover {
+    background-color: alpha(@theme_fg_color, 0.05);
+}
+
+.cert-item-title {
+    font-weight: 600;
+    font-size: 0.95rem;
+}
+
+.cert-item-desc {
+    font-size: 0.85rem;
+    opacity: 0.7;
+}
+
+/* Console & Log */
+.console-card {
+    border-top: 1px solid @borders;
+    background-color: alpha(@theme_bg_color, 0.7);
+}
+
+.console-text {
+    font-family: monospace;
+    font-size: 0.88rem;
+    padding: 8px 12px;
+}
+
+.log-info { color: #36b37e; }
+.log-warn { color: #ffab00; }
+.log-error { color: #ff5630; }
+.log-success { color: #00875a; }
+.log-debug { color: #6554c0; }
+
+/* PIN Box */
+.pin-operation-card {
+    border-radius: 8px;
+    padding: 16px;
+    border: 1px solid @borders;
+    background-color: alpha(@theme_fg_color, 0.02);
+}
+
+.pin-status-box {
+    padding: 10px 14px;
+    border-radius: 6px;
+    font-weight: 600;
+    font-size: 0.95rem;
+}
+
+.pin-status-ok {
+    background-color: alpha(#28a745, 0.15);
+    color: #28a745;
+}
+
+.pin-status-err {
+    background-color: alpha(#dc3545, 0.15);
+    color: #dc3545;
+}

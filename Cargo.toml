@@ -1,0 +1,17 @@
+[package]
+name = "smartcard_manager"
+version = "0.2.1"
+edition = "2024"
+authors = ["Smart Card Suite Maintainers"]
+description = "Applicazione nativa GTK4 per la gestione di Smart Card Modello ATe e CNS, certificati X.509, PIN/PUK e diagnostica hardware/driver"
+
+[[bin]]
+name = "smartcard_manager"
+path = "src/main.rs"
+
+[dependencies]
+gtk4 = "0.9.6"
+glib = "0.20.7"
+x509-parser = "0.16.0"
+chrono = "0.4.39"
+ate_pkcs11 = { path = "vendor/ate_pkcs11" }
