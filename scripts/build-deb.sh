@@ -6,7 +6,7 @@ PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${PROJECT_DIR}"
 
 PKG_NAME="smartcard-manager"
-PKG_VERSION="0.2.1"
+PKG_VERSION="0.2.2"
 ARCH="amd64"
 DEB_NAME="${PKG_NAME}_${PKG_VERSION}_${ARCH}.deb"
 BUILD_ROOT="${PROJECT_DIR}/target/deb-staging/${PKG_NAME}_${PKG_VERSION}_${ARCH}"
@@ -64,7 +64,7 @@ Section: utils
 Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
-Depends: ate-pkcs11 (>= 0.1.0), pcscd, libpcsclite1, p11-kit, p11-kit-modules, libp11-kit0, opensc, opensc-pkcs11, libpam-pkcs11, libgtk-4-1, libc6 (>= 2.34)
+Depends: ate-pkcs11 (>= 0.2.0), pcscd, libpcsclite1, p11-kit, p11-kit-modules, libp11-kit0, opensc, opensc-pkcs11, libpam-pkcs11, libgtk-4-1, libc6 (>= 2.34)
 Maintainer: Smart Card Suite Maintainers <root@localhost>
 Description: Gestore nativo GTK4 per Smart Card ATe e CNS
  Applicazione desktop nativa in Rust e GTK4 per la gestione completa delle Smart Card

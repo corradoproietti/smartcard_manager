@@ -1072,8 +1072,8 @@ checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
 
 [[package]]
 name = "smartcard_driver"
-version = "0.1.0"
-source = "git+https://github.com/corradoproietti/smartcard_driver?tag=v0.1.0#4a4e788473bb91505912572a7e5d7db28a8a12ac"
+version = "0.2.0"
+source = "git+https://github.com/corradoproietti/smartcard_driver?tag=v0.2.0#1a11992eb28706b77fbf5252e4e8da3e81f6dd13"
 dependencies = [
  "des",
  "env_logger",
@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "smartcard_manager"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "chrono",
  "glib",

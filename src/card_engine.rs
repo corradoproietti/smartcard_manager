@@ -3,13 +3,20 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 use x509_parser::prelude::*;
 
 use smartcard_driver::apdu::StatusWord;
 pub use smartcard_driver::card::CardModel;
 use smartcard_driver::cns::{PersonalData, PersonalDataExtra, PersonalDataVar};
 pub use smartcard_driver::crypto::sha256;
+use smartcard_driver::pcsc::{
+    cancel_context_handle, PcscContext, ScardReaderState, MAX_ATR_SIZE, SCARD_E_CANCELLED,
+    SCARD_E_TIMEOUT, SCARD_INFINITE, SCARD_PNP_NOTIFICATION, SCARD_STATE_CHANGED,
+    SCARD_STATE_PRESENT, SCARD_STATE_UNAWARE,
+};
 use smartcard_driver::pkcs11::types::*;
 
 unsafe extern "C" {
@@ -161,11 +168,18 @@ unsafe fn read_p11_objects_by_class(
     Ok(out)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CardState {
     NoReader,
     CardAbsent { reader: String },
     CardPresent { serial: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlotWaitOutcome {
+    Changed,
+    Finalized,
+    Error(String),
 }
 
 #[derive(Debug, Clone)]
@@ -343,6 +357,198 @@ pub fn check_card_presence() -> CardState {
 
         let serial = trim_padded_bytes(&token_info.serial_number);
         CardState::CardPresent { serial }
+    }
+}
+
+struct PcscWaitGuard<'a> {
+    slot: &'a Mutex<c_ulong>,
+}
+
+impl<'a> PcscWaitGuard<'a> {
+    fn arm(slot: &'a Mutex<c_ulong>, handle: c_ulong) -> Self {
+        if let Ok(mut g) = slot.lock() {
+            *g = handle;
+        }
+        Self { slot }
+    }
+}
+
+impl Drop for PcscWaitGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.slot.lock() {
+            *g = 0;
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PcscSnapshot {
+    entries: Vec<(String, bool, Vec<u8>)>,
+}
+
+fn capture_pcsc_snapshot(ctx: &PcscContext) -> (PcscSnapshot, Vec<c_ulong>) {
+    let readers = ctx.list_readers().unwrap_or_default();
+    if readers.is_empty() {
+        return (PcscSnapshot { entries: Vec::new() }, Vec::new());
+    }
+
+    let mut valid_names = Vec::with_capacity(readers.len());
+    let mut c_names = Vec::with_capacity(readers.len());
+    for name in readers {
+        if let Ok(c_name) = CString::new(name.as_str()) {
+            valid_names.push(name);
+            c_names.push(c_name);
+        }
+    }
+
+    let mut states: Vec<ScardReaderState> = c_names
+        .iter()
+        .map(|c_name| ScardReaderState {
+            sz_reader: c_name.as_ptr(),
+            dw_current_state: SCARD_STATE_UNAWARE,
+            ..Default::default()
+        })
+        .collect();
+    let _ = ctx.get_status_change(0, &mut states);
+
+    let mut entries = Vec::with_capacity(states.len());
+    let mut raw_states = Vec::with_capacity(states.len());
+    for (name, st) in valid_names.into_iter().zip(states.iter()) {
+        let present = (st.dw_event_state & SCARD_STATE_PRESENT) != 0;
+        let atr_len = if present {
+            (st.cb_atr as usize).min(MAX_ATR_SIZE)
+        } else {
+            0
+        };
+        entries.push((name, present, st.rgb_atr[..atr_len].to_vec()));
+        raw_states.push(st.dw_event_state & !SCARD_STATE_CHANGED);
+    }
+
+    (PcscSnapshot { entries }, raw_states)
+}
+
+fn wait_pcsc_event(stop_flag: &AtomicBool, pcsc_wait_handle: &Mutex<c_ulong>) -> SlotWaitOutcome {
+    let ctx = match PcscContext::establish() {
+        Ok(c) => c,
+        Err(e) => return SlotWaitOutcome::Error(format!("PC/SC non disponibile: {}", e)),
+    };
+    let _guard = PcscWaitGuard::arm(pcsc_wait_handle, ctx.raw_handle());
+    if stop_flag.load(Ordering::SeqCst) {
+        return SlotWaitOutcome::Finalized;
+    }
+
+    let pnp_cstr = CString::new(SCARD_PNP_NOTIFICATION).expect("Costante PnP valida");
+    let mut pnp_known_state = SCARD_STATE_UNAWARE;
+    let mut pnp_probe = [ScardReaderState {
+        sz_reader: pnp_cstr.as_ptr(),
+        dw_current_state: SCARD_STATE_UNAWARE,
+        ..Default::default()
+    }];
+    if ctx.get_status_change(0, &mut pnp_probe).is_ok() {
+        pnp_known_state = pnp_probe[0].dw_event_state & !SCARD_STATE_CHANGED;
+    }
+
+    let (mut current_snap, mut current_raw_states) = capture_pcsc_snapshot(&ctx);
+    let baseline = current_snap.clone();
+    let mut unchanged_wakeups: u32 = 0;
+
+    loop {
+        if stop_flag.load(Ordering::SeqCst) {
+            return SlotWaitOutcome::Finalized;
+        }
+
+        let reader_cstrs: Vec<CString> = current_snap
+            .entries
+            .iter()
+            .filter_map(|(name, _, _)| CString::new(name.as_str()).ok())
+            .collect();
+        let mut watch_states = Vec::with_capacity(1 + reader_cstrs.len());
+        watch_states.push(ScardReaderState {
+            sz_reader: pnp_cstr.as_ptr(),
+            dw_current_state: pnp_known_state,
+            ..Default::default()
+        });
+        for (c_name, &raw_st) in reader_cstrs.iter().zip(current_raw_states.iter()) {
+            watch_states.push(ScardReaderState {
+                sz_reader: c_name.as_ptr(),
+                dw_current_state: raw_st,
+                ..Default::default()
+            });
+        }
+
+        match ctx.get_status_change(SCARD_INFINITE, &mut watch_states) {
+            Ok(()) => {
+                pnp_known_state = watch_states[0].dw_event_state & !SCARD_STATE_CHANGED;
+                if stop_flag.load(Ordering::SeqCst) {
+                    return SlotWaitOutcome::Finalized;
+                }
+                let (next_snap, next_raw) = capture_pcsc_snapshot(&ctx);
+                if next_snap != baseline {
+                    return SlotWaitOutcome::Changed;
+                }
+                current_snap = next_snap;
+                current_raw_states = next_raw;
+                unchanged_wakeups = unchanged_wakeups.saturating_add(1);
+                if unchanged_wakeups > 3 {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            Err(SCARD_E_TIMEOUT) => {
+                unchanged_wakeups = 0;
+            }
+            Err(SCARD_E_CANCELLED) => return SlotWaitOutcome::Finalized,
+            Err(code) => {
+                return if stop_flag.load(Ordering::SeqCst) {
+                    SlotWaitOutcome::Finalized
+                } else {
+                    SlotWaitOutcome::Error(format!("SCardGetStatusChange fallita: 0x{:08X}", code))
+                };
+            }
+        }
+    }
+}
+
+/// Attende un cambiamento di stato sui lettori o smart card senza polling periodico.
+/// Usa `C_WaitForSlotEvent` di `libate_pkcs11.so`, ricadendo su PC/SC `SCardGetStatusChange` se necessario.
+pub fn wait_for_slot_event_blocking(
+    stop_flag: &AtomicBool,
+    pcsc_wait_handle: &Mutex<c_ulong>,
+) -> SlotWaitOutcome {
+    if stop_flag.load(Ordering::SeqCst) {
+        return SlotWaitOutcome::Finalized;
+    }
+
+    if let Ok(client) = get_pkcs11_client() {
+        let mut slot_id: CK_SLOT_ID = 0;
+        let rv = unsafe { (client.fns.C_WaitForSlotEvent)(0, &mut slot_id, ptr::null_mut()) };
+        match rv {
+            CKR_OK => return SlotWaitOutcome::Changed,
+            CKR_CRYPTOKI_NOT_INITIALIZED => return SlotWaitOutcome::Finalized,
+            CKR_FUNCTION_NOT_SUPPORTED => return wait_pcsc_event(stop_flag, pcsc_wait_handle),
+            _ => {
+                return if stop_flag.load(Ordering::SeqCst) {
+                    SlotWaitOutcome::Finalized
+                } else {
+                    wait_pcsc_event(stop_flag, pcsc_wait_handle)
+                };
+            }
+        }
+    }
+
+    wait_pcsc_event(stop_flag, pcsc_wait_handle)
+}
+
+/// Annulla l'eventuale attesa bloccante su PKCS#11 / PC/SC durante la chiusura della finestra.
+pub fn shutdown_pkcs11_events(pcsc_wait_handle: &Mutex<c_ulong>) {
+    if let Ok(guard) = pcsc_wait_handle.lock() {
+        if *guard != 0 {
+            let _ = cancel_context_handle(*guard);
+        }
+    }
+    if let Some(Ok(client)) = PKCS11_CLIENT.get() {
+        unsafe {
+            let _ = (client.fns.C_Finalize)(ptr::null_mut());
+        }
     }
 }
 
@@ -860,5 +1066,31 @@ pub fn check_driver_status() -> DriverStatus {
         pcsclite_path,
         pcsclite_installed,
         readers_found,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_wait_respects_stop_flag() {
+        let stop = AtomicBool::new(true);
+        let wait_handle = Mutex::new(0 as c_ulong);
+        assert_eq!(wait_for_slot_event_blocking(&stop, &wait_handle), SlotWaitOutcome::Finalized);
+        // shutdown_pkcs11_events su handle 0 non deve fallire o andare in panico
+        shutdown_pkcs11_events(&wait_handle);
+    }
+
+    #[test]
+    fn test_card_state_equality_and_sha1() {
+        assert_eq!(CardState::NoReader, CardState::NoReader);
+        assert_ne!(
+            CardState::CardAbsent { reader: "Reader A".into() },
+            CardState::CardPresent { serial: "123".into() }
+        );
+        let digest = sha1(b"abc");
+        assert_eq!(digest.len(), 20);
+        assert_eq!(digest[0..3], [0xA9, 0x99, 0x3E]);
     }
 }

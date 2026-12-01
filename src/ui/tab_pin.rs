@@ -1,7 +1,9 @@
 use gtk4 as gtk;
 use gtk::prelude::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::mpsc::channel;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::card_engine::{
     execute_change_pin, execute_unblock_pin, execute_verify_pin, PinResult, PinTarget,
@@ -393,6 +395,12 @@ fn setup_pin_actions(
     });
 }
 
+static NEXT_PIN_JOB_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static PENDING_PIN_JOBS: RefCell<HashMap<u64, Box<dyn FnOnce(Result<PinResult, String>)>>> = RefCell::new(HashMap::new());
+}
+
 fn run_async_op<F>(
     status_lbl: gtk::Label,
     spinner: gtk::Spinner,
@@ -408,61 +416,65 @@ fn run_async_op<F>(
     status_lbl.remove_css_class("pin-status-ok");
     status_lbl.remove_css_class("pin-status-err");
 
-    let (sender, receiver) = channel();
+    let job_id = NEXT_PIN_JOB_ID.fetch_add(1, Ordering::Relaxed);
+    PENDING_PIN_JOBS.with(|cell| {
+        cell.borrow_mut().insert(
+            job_id,
+            Box::new(move |result| {
+                spinner.set_spinning(false);
+                spinner.set_visible(false);
+
+                match result {
+                    Ok(PinResult::Success(msg)) => {
+                        status_lbl.set_label(&format!("✅ {}: {}", op_name, msg));
+                        status_lbl.add_css_class("pin-status-ok");
+                        log_fn("success", &format!("{}: {}", op_name, msg));
+                    }
+                    Ok(PinResult::Incorrect { retries_left, sw_hex }) => {
+                        let ret_str = retries_left
+                            .map(|r| format!("{} {}", r, tr("tentativi rimasti", "attempts remaining")))
+                            .unwrap_or_else(|| tr("tentativi limitati", "limited attempts").to_string());
+                        let msg = format!("❌ {} ({})! {}: {}", tr("PIN Errato", "Incorrect PIN"), ret_str, tr("Stato", "Status"), sw_hex);
+                        status_lbl.set_label(&msg);
+                        status_lbl.add_css_class("pin-status-err");
+                        log_fn("error", &format!("{}: {}", op_name, msg));
+                    }
+                    Ok(PinResult::Blocked(msg)) => {
+                        let text = format!("🚫 {}! {}", tr("PIN BLOCCATO", "PIN BLOCKED"), msg);
+                        status_lbl.set_label(&text);
+                        status_lbl.add_css_class("pin-status-err");
+                        log_fn("error", &format!("{}: {}", op_name, text));
+                    }
+                    Ok(PinResult::SecurityNotSatisfied(msg)) => {
+                        let text = format!("⚠️ {}: {}", tr("Stato di sicurezza non soddisfatto", "Security condition not satisfied"), msg);
+                        status_lbl.set_label(&text);
+                        status_lbl.add_css_class("pin-status-err");
+                        log_fn("warn", &format!("{}: {}", op_name, text));
+                    }
+                    Ok(PinResult::Error(msg)) => {
+                        let text = format!("❌ {}: {}", tr("Errore operazione", "Operation error"), msg);
+                        status_lbl.set_label(&text);
+                        status_lbl.add_css_class("pin-status-err");
+                        log_fn("error", &format!("{}: {}", op_name, text));
+                    }
+                    Err(err) => {
+                        let text = format!("❌ {}: {}", tr("Errore di comunicazione", "Communication error"), err);
+                        status_lbl.set_label(&text);
+                        status_lbl.add_css_class("pin-status-err");
+                        log_fn("error", &format!("{}: {}", op_name, text));
+                    }
+                }
+            }),
+        );
+    });
 
     std::thread::spawn(move || {
         let res = f();
-        let _ = sender.send(res);
-    });
-
-    glib::spawn_future_local(async move {
-        let result = match receiver.recv() {
-            Ok(r) => r,
-            Err(_) => Err(tr("Errore interno di sincronizzazione thread", "Internal thread sync error").into()),
-        };
-
-        spinner.set_spinning(false);
-        spinner.set_visible(false);
-
-        match result {
-            Ok(PinResult::Success(msg)) => {
-                status_lbl.set_label(&format!("✅ {}: {}", op_name, msg));
-                status_lbl.add_css_class("pin-status-ok");
-                log_fn("success", &format!("{}: {}", op_name, msg));
+        glib::MainContext::default().invoke(move || {
+            let cb = PENDING_PIN_JOBS.with(|cell| cell.borrow_mut().remove(&job_id));
+            if let Some(callback) = cb {
+                callback(res);
             }
-            Ok(PinResult::Incorrect { retries_left, sw_hex }) => {
-                let ret_str = retries_left
-                    .map(|r| format!("{} {}", r, tr("tentativi rimasti", "attempts remaining")))
-                    .unwrap_or_else(|| tr("tentativi limitati", "limited attempts").to_string());
-                let msg = format!("❌ {} ({})! {}: {}", tr("PIN Errato", "Incorrect PIN"), ret_str, tr("Stato", "Status"), sw_hex);
-                status_lbl.set_label(&msg);
-                status_lbl.add_css_class("pin-status-err");
-                log_fn("error", &format!("{}: {}", op_name, msg));
-            }
-            Ok(PinResult::Blocked(msg)) => {
-                let text = format!("🚫 {}! {}", tr("PIN BLOCCATO", "PIN BLOCKED"), msg);
-                status_lbl.set_label(&text);
-                status_lbl.add_css_class("pin-status-err");
-                log_fn("error", &format!("{}: {}", op_name, text));
-            }
-            Ok(PinResult::SecurityNotSatisfied(msg)) => {
-                let text = format!("⚠️ {}: {}", tr("Stato di sicurezza non soddisfatto", "Security condition not satisfied"), msg);
-                status_lbl.set_label(&text);
-                status_lbl.add_css_class("pin-status-err");
-                log_fn("warn", &format!("{}: {}", op_name, text));
-            }
-            Ok(PinResult::Error(msg)) => {
-                let text = format!("❌ {}: {}", tr("Errore operazione", "Operation error"), msg);
-                status_lbl.set_label(&text);
-                status_lbl.add_css_class("pin-status-err");
-                log_fn("error", &format!("{}: {}", op_name, text));
-            }
-            Err(err) => {
-                let text = format!("❌ {}: {}", tr("Errore di comunicazione", "Communication error"), err);
-                status_lbl.set_label(&text);
-                status_lbl.add_css_class("pin-status-err");
-                log_fn("error", &format!("{}: {}", op_name, text));
-            }
-        }
+        });
     });
 }

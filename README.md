@@ -2,14 +2,14 @@
 
 A native **Rust + GTK4** desktop application for managing **Modello ATe (Oberthur / IDEMIA COSMO v7 & v9, Incard CMD-2/CMCC, CardOS)** and **CNS (Carta Nazionale dei Servizi)** smart cards on Linux.
 
-It operates as a lightweight PKCS#11 GUI frontend: at runtime it dynamically loads `libate_pkcs11.so` via `dlopen`/`dlsym`, while depending on the [`smartcard_driver`](https://github.com/corradoproietti/smartcard_driver) crate (`v0.1.0`) for Cryptoki v2.40 types and CNS data structures.
+It operates as a lightweight PKCS#11 GUI frontend: at runtime it dynamically loads `libate_pkcs11.so` via `dlopen`/`dlsym`, while depending on the [`smartcard_driver`](https://github.com/corradoproietti/smartcard_driver) crate (`v0.2.0`) for Cryptoki v2.40 types, PC/SC event primitives, and CNS data structures.
 
 ---
 
 ## Features
 
-### 1. Real-Time Card Polling & Event Console
-- Polls card presence every **1.5 seconds** in the background, updating the status banner when a card is inserted/removed or when no PC/SC reader is connected.
+### 1. Real-Time Event-Driven Card Monitoring & Event Console
+- Uses **zero-polling event-driven monitoring** via PKCS#11 `C_WaitForSlotEvent` (backed by PC/SC `SCardGetStatusChange` / `SCardCancel`, with direct PC/SC fallback), updating the status banner immediately when a reader is attached/removed or a card is inserted/removed.
 - Automatically enables or disables PIN operations and clears holder/certificate views on card removal.
 - Integrated bottom **Event Log & Operation Console** with color-coded timestamps, **Clear**, and **Copy Log** to clipboard.
 - Live runtime **Italian / English** language switcher in the header bar (`src/i18n.rs`, auto-detecting `LC_ALL`, `LC_MESSAGES`, and `LANG`).
@@ -71,7 +71,7 @@ Note: The crate depends on [`smartcard_driver`](https://github.com/corradoproiet
 ### Build Debian Package (`.deb`)
 ```bash
 ./scripts/build-deb.sh
-sudo dpkg -i smartcard-manager_0.2.1_amd64.deb
+sudo dpkg -i smartcard-manager_0.2.2_amd64.deb
 ```
 
 The generated `.deb` installs:
@@ -109,7 +109,7 @@ smartcard_manager/
         ├── tab_pin.rs          # Dual PIN/PUK management tab
         ├── tab_hardware.rs     # Reader & smart card hardware tab
         ├── tab_system.rs       # PKCS#11 module & PC/SC daemon diagnostics tab
-        └── window.rs           # Main window, polling loop, runtime i18n, event console
+        └── window.rs           # Main window, event-driven card monitor, runtime i18n, event console
 ```
 
 ---

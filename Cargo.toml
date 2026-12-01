@@ -1,6 +1,6 @@
 [package]
 name = "smartcard_manager"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 authors = ["Smart Card Suite Maintainers"]
 description = "Applicazione nativa GTK4 per la gestione di Smart Card Modello ATe e CNS, certificati X.509, PIN/PUK e diagnostica hardware/driver"
@@ -14,4 +14,4 @@ gtk4 = "0.9.6"
 glib = "0.20.7"
 x509-parser = "0.16.0"
 chrono = "0.4.39"
-smartcard_driver = { git = "https://github.com/corradoproietti/smartcard_driver", tag = "v0.1.0" }
+smartcard_driver = { git = "https://github.com/corradoproietti/smartcard_driver", tag = "v0.2.0" }

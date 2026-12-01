@@ -2,15 +2,42 @@ use gtk4 as gtk;
 use gtk::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::mpsc::channel;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use crate::card_engine::{check_card_presence, read_full_card, CardState, FullCardData};
+use crate::card_engine::{
+    check_card_presence, read_full_card, shutdown_pkcs11_events, wait_for_slot_event_blocking,
+    CardState, FullCardData, SlotWaitOutcome,
+};
 use crate::i18n::{current_language, set_language, tr, Language};
 use crate::ui::tab_certificates::CertificatesTab;
 use crate::ui::tab_hardware::HardwareTab;
 use crate::ui::tab_identity::IdentityTab;
 use crate::ui::tab_pin::PinTab;
 use crate::ui::tab_system::SystemTab;
+
+enum UiUpdate {
+    ReloadFinished {
+        presence: CardState,
+        data: Result<FullCardData, String>,
+    },
+    PresenceChanged(CardState),
+}
+
+type UiUpdateHandler = Rc<dyn Fn(UiUpdate)>;
+
+thread_local! {
+    static UI_UPDATE_HANDLER: RefCell<Option<UiUpdateHandler>> = const { RefCell::new(None) };
+}
+
+fn dispatch_ui_update(update: UiUpdate) {
+    glib::MainContext::default().invoke(move || {
+        let handler = UI_UPDATE_HANDLER.with(|cell| cell.borrow().clone());
+        if let Some(h) = handler {
+            h(update);
+        }
+    });
+}
 
 pub struct MainWindow;
 
@@ -210,7 +237,7 @@ impl MainWindow {
                 .transient_for(&win_about)
                 .modal(true)
                 .program_name(tr("Gestore Smart Card", "Smart Card Manager"))
-                .version("0.2.1 (GTK4 Rust Edition)")
+                .version("0.2.2 (GTK4 Rust Edition)")
                 .comments(tr(
                     "Applicazione nativa GTK4 per la gestione completa delle Smart Card Modello ATe e CNS: lettura anagrafica, certificati X.509, gestione PIN/PUK e diagnostica hardware/driver.",
                     "Native GTK4 application for complete management of Modello ATe and CNS smart cards: holder data, X.509 certificates, PIN/PUK management, and hardware/driver diagnostics.",
@@ -225,12 +252,9 @@ impl MainWindow {
         // Stato applicativo condiviso
         let current_state: Rc<RefCell<Option<FullCardData>>> = Rc::new(RefCell::new(None));
         let last_serial: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let last_presence: Rc<RefCell<Option<CardState>>> = Rc::new(RefCell::new(None));
 
-        // Procedura di ricarica/scansione asincrona
-        let do_reload = {
-            let log_r = log_fn.clone();
-            let spin_r = top_spinner.clone();
-            let btn_r = refresh_btn.clone();
+        let apply_absent_ui = {
             let sb_box = status_banner.clone();
             let sb_icon = status_icon.clone();
             let sb_title = status_title.clone();
@@ -242,43 +266,105 @@ impl MainWindow {
             let cur_st = current_state.clone();
             let l_ser = last_serial.clone();
 
-            move || {
+            Rc::new(move |title_text: &str, subtitle_text: &str| {
+                *l_ser.borrow_mut() = None;
+                *cur_st.borrow_mut() = None;
+
+                sb_box.remove_css_class("status-banner-inserted");
+                sb_box.remove_css_class("status-banner-noreader");
+                sb_box.add_css_class("status-banner-absent");
+
+                sb_icon.set_icon_name(Some("dialog-warning-symbolic"));
+                sb_title.set_label(title_text);
+                sb_sub.set_label(subtitle_text);
+
+                t_id.clear();
+                t_cert.clear();
+                t_pin.set_enabled(false);
+                t_hw.clear();
+            })
+        };
+
+        let apply_noreader_ui = {
+            let sb_box = status_banner.clone();
+            let sb_icon = status_icon.clone();
+            let sb_title = status_title.clone();
+            let sb_sub = status_subtitle.clone();
+            let t_id = tab_identity.clone();
+            let t_cert = tab_certs.clone();
+            let t_pin = tab_pin.clone();
+            let t_hw = tab_hw.clone();
+            let cur_st = current_state.clone();
+            let l_ser = last_serial.clone();
+
+            Rc::new(move || {
+                *l_ser.borrow_mut() = None;
+                *cur_st.borrow_mut() = None;
+
+                sb_box.remove_css_class("status-banner-inserted");
+                sb_box.remove_css_class("status-banner-absent");
+                sb_box.add_css_class("status-banner-noreader");
+
+                sb_icon.set_icon_name(Some("dialog-error-symbolic"));
+                sb_title.set_label(tr("Nessun Lettore Rilevato", "No Reader Detected"));
+                sb_sub.set_label(tr(
+                    "Verificare che il lettore smart card sia collegato via USB.",
+                    "Verify that the smart card reader is connected via USB.",
+                ));
+
+                t_id.clear();
+                t_cert.clear();
+                t_pin.set_enabled(false);
+                t_hw.clear();
+            })
+        };
+
+        // Procedura di ricarica/scansione asincrona (non bloccante sul main loop GTK)
+        let do_reload = {
+            let log_r = log_fn.clone();
+            let spin_r = top_spinner.clone();
+            let btn_r = refresh_btn.clone();
+
+            Rc::new(move || {
                 spin_r.set_visible(true);
                 spin_r.set_spinning(true);
                 btn_r.set_sensitive(false);
                 log_r("info", tr("Avvio lettura completa dati smart card e certificati...", "Starting full reading of smart card data and certificates..."));
 
-                let (sender, receiver) = channel();
                 std::thread::spawn(move || {
-                    let res = read_full_card();
-                    let _ = sender.send(res);
+                    let presence = check_card_presence();
+                    let data = read_full_card();
+                    dispatch_ui_update(UiUpdate::ReloadFinished { presence, data });
                 });
+            })
+        };
 
-                let spin_c = spin_r.clone();
-                let btn_c = btn_r.clone();
-                let log_c = log_r.clone();
-                let sb_box_c = sb_box.clone();
-                let sb_icon_c = sb_icon.clone();
-                let sb_title_c = sb_title.clone();
-                let sb_sub_c = sb_sub.clone();
-                let t_id_c = t_id.clone();
-                let t_cert_c = t_cert.clone();
-                let t_pin_c = t_pin.clone();
-                let t_hw_c = t_hw.clone();
-                let cur_st_c = cur_st.clone();
-                let l_ser_c = l_ser.clone();
+        {
+            let spin_c = top_spinner.clone();
+            let btn_c = refresh_btn.clone();
+            let log_c = log_fn.clone();
+            let sb_box_c = status_banner.clone();
+            let sb_icon_c = status_icon.clone();
+            let sb_title_c = status_title.clone();
+            let sb_sub_c = status_subtitle.clone();
+            let t_id_c = tab_identity.clone();
+            let t_cert_c = tab_certs.clone();
+            let t_pin_c = tab_pin.clone();
+            let t_hw_c = tab_hw.clone();
+            let cur_st_c = current_state.clone();
+            let l_ser_c = last_serial.clone();
+            let l_pres_c = last_presence.clone();
+            let absent_ui = apply_absent_ui.clone();
+            let noreader_ui = apply_noreader_ui.clone();
+            let reload_on_event = do_reload.clone();
 
-                glib::spawn_future_local(async move {
-                    let result = match receiver.recv() {
-                        Ok(r) => r,
-                        Err(_) => Err(tr("Errore interno canale thread", "Internal thread channel error").into()),
-                    };
-
+            let handler: UiUpdateHandler = Rc::new(move |update| match update {
+                UiUpdate::ReloadFinished { presence, data } => {
                     spin_c.set_spinning(false);
                     spin_c.set_visible(false);
                     btn_c.set_sensitive(true);
 
-                    match result {
+                    match data {
                         Ok(data) => {
                             let ser = data.serial.clone();
                             let model_desc = data.model.description().to_string();
@@ -286,7 +372,6 @@ impl MainWindow {
 
                             log_c("success", &format!("{}: '{}', {}: {}", tr("Smart Card letta con successo: Seriale", "Smart Card successfully read: Serial"), ser, tr("Modello", "Model"), model_desc));
 
-                            // Aggiorna Banner
                             sb_box_c.remove_css_class("status-banner-absent");
                             sb_box_c.remove_css_class("status-banner-noreader");
                             sb_box_c.add_css_class("status-banner-inserted");
@@ -295,38 +380,73 @@ impl MainWindow {
                             sb_title_c.set_label(&format!("{}: {}", tr("Smart Card Inserita", "Smart Card Inserted"), ser));
                             sb_sub_c.set_label(&format!("{} | {}: {}", model_desc, tr("Lettore", "Reader"), reader_name));
 
-                            // Aggiorna Tabs
                             t_id_c.update(Some(&data));
                             t_cert_c.update(Some(&data));
                             t_pin_c.set_enabled(true);
                             t_hw_c.update(Some(&data));
 
+                            *l_pres_c.borrow_mut() = Some(CardState::CardPresent { serial: ser.clone() });
                             *l_ser_c.borrow_mut() = Some(ser);
                             *cur_st_c.borrow_mut() = Some(data);
                         }
                         Err(e) => {
                             log_c("warn", &format!("{}: {}", tr("Nessuna carta o errore di lettura", "No card or read error"), e));
+                            *l_pres_c.borrow_mut() = Some(presence.clone());
 
-                            sb_box_c.remove_css_class("status-banner-inserted");
-                            sb_box_c.remove_css_class("status-banner-noreader");
-                            sb_box_c.add_css_class("status-banner-absent");
-
-                            sb_icon_c.set_icon_name(Some("dialog-warning-symbolic"));
-                            sb_title_c.set_label(tr("Nessuna Smart Card Inserita", "No Smart Card Inserted"));
-                            sb_sub_c.set_label(tr("Inserire la carta nel lettore per eseguire le operazioni.", "Insert card into reader to perform operations."));
-
-                            t_id_c.clear();
-                            t_cert_c.clear();
-                            t_pin_c.set_enabled(false);
-                            t_hw_c.clear();
-
-                            *l_ser_c.borrow_mut() = None;
-                            *cur_st_c.borrow_mut() = None;
+                            match presence {
+                                CardState::NoReader => noreader_ui(),
+                                CardState::CardAbsent { reader } => {
+                                    let sub = format!("{}: '{}'", tr("Nessuna carta presente nel lettore", "No card present in reader"), reader);
+                                    absent_ui(tr("Nessuna Smart Card Inserita", "No Smart Card Inserted"), &sub);
+                                }
+                                CardState::CardPresent { .. } => {
+                                    absent_ui(
+                                        tr("Nessuna Smart Card Inserita", "No Smart Card Inserted"),
+                                        tr("Inserire la carta nel lettore per eseguire le operazioni.", "Insert card into reader to perform operations."),
+                                    );
+                                }
+                            }
                         }
                     }
-                });
-            }
-        };
+                }
+                UiUpdate::PresenceChanged(presence) => {
+                    let prev_presence = l_pres_c.borrow().clone();
+                    if prev_presence.as_ref() == Some(&presence) {
+                        return;
+                    }
+                    let had_card = l_ser_c.borrow().is_some();
+                    *l_pres_c.borrow_mut() = Some(presence.clone());
+
+                    match presence {
+                        CardState::CardPresent { serial } => {
+                            let prev_ser = l_ser_c.borrow().clone();
+                            if prev_ser.as_ref() != Some(&serial) {
+                                log_c("info", &format!("{}: {}, {}...", tr("Nuova smart card inserita (Seriale", "New smart card inserted (Serial"), serial, tr("caricamento dati", "loading data")));
+                                reload_on_event();
+                            }
+                        }
+                        CardState::CardAbsent { reader } => {
+                            let sub = format!("{}: '{}'", tr("Nessuna carta presente nel lettore", "No card present in reader"), reader);
+                            if had_card {
+                                log_c("warn", tr("Smart card rimossa dal lettore.", "Smart card removed from reader."));
+                                absent_ui(tr("Smart Card Rimossa", "Smart Card Removed"), &sub);
+                            } else {
+                                log_c("info", &format!("{}: {}", tr("Lettore smart card collegato", "Smart card reader connected"), reader));
+                                absent_ui(tr("Nessuna Smart Card Inserita", "No Smart Card Inserted"), &sub);
+                            }
+                        }
+                        CardState::NoReader => {
+                            log_c("warn", tr("Lettore smart card scollegato.", "Smart card reader disconnected."));
+                            noreader_ui();
+                        }
+                    }
+                }
+            });
+
+            UI_UPDATE_HANDLER.with(|cell| {
+                *cell.borrow_mut() = Some(handler);
+            });
+        }
 
         // Pulsante Ricarica Dati
         let reload_action = do_reload.clone();
@@ -334,77 +454,45 @@ impl MainWindow {
             reload_action();
         });
 
-        // Polling automatico della presenza carta (ogni 1.5 secondi in background)
-        let poll_reload = do_reload.clone();
-        let last_serial_poll = last_serial.clone();
-        let sb_box_poll = status_banner.clone();
-        let sb_icon_poll = status_icon.clone();
-        let sb_title_poll = status_title.clone();
-        let sb_sub_poll = status_subtitle.clone();
-        let t_id_poll = tab_identity.clone();
-        let t_cert_poll = tab_certs.clone();
-        let t_pin_poll = tab_pin.clone();
-        let t_hw_poll = tab_hw.clone();
-        let cur_st_poll = current_state.clone();
-        let log_poll = log_fn.clone();
-
-        glib::timeout_add_local(std::time::Duration::from_millis(1500), move || {
-            let presence = check_card_presence();
-
-            match presence {
-                CardState::CardPresent { serial, .. } => {
-                    let prev = last_serial_poll.borrow().clone();
-                    if prev.as_ref() != Some(&serial) {
-                        // Nuova carta rilevata! Ricarica tutto
-                        log_poll("info", &format!("{}: {}, {}...", tr("Nuova smart card inserita (Seriale", "New smart card inserted (Serial"), serial, tr("caricamento dati", "loading data")));
-                        poll_reload();
+        // Monitoraggio passivo ad eventi PC/SC & PKCS#11 C_WaitForSlotEvent (zero polling)
+        let stop_monitor = Arc::new(AtomicBool::new(false));
+        let pcsc_wait_handle = Arc::new(Mutex::new(0 as std::ffi::c_ulong));
+        {
+            let stop_flag = stop_monitor.clone();
+            let wait_handle = pcsc_wait_handle.clone();
+            std::thread::spawn(move || {
+                while !stop_flag.load(Ordering::SeqCst) {
+                    match wait_for_slot_event_blocking(&stop_flag, &wait_handle) {
+                        SlotWaitOutcome::Changed => {
+                            if stop_flag.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            let presence = check_card_presence();
+                            dispatch_ui_update(UiUpdate::PresenceChanged(presence));
+                        }
+                        SlotWaitOutcome::Finalized => break,
+                        SlotWaitOutcome::Error(_) => {
+                            for _ in 0..15 {
+                                if stop_flag.load(Ordering::SeqCst) {
+                                    return;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                            }
+                        }
                     }
                 }
-                CardState::CardAbsent { reader } => {
-                    let prev = last_serial_poll.borrow().clone();
-                    if prev.is_some() {
-                        // Carta rimossa!
-                        log_poll("warn", tr("Smart card rimossa dal lettore.", "Smart card removed from reader."));
-                        *last_serial_poll.borrow_mut() = None;
-                        *cur_st_poll.borrow_mut() = None;
+            });
+        }
 
-                        sb_box_poll.remove_css_class("status-banner-inserted");
-                        sb_box_poll.remove_css_class("status-banner-noreader");
-                        sb_box_poll.add_css_class("status-banner-absent");
-
-                        sb_icon_poll.set_icon_name(Some("dialog-warning-symbolic"));
-                        sb_title_poll.set_label(tr("Smart Card Rimossa", "Smart Card Removed"));
-                        sb_sub_poll.set_label(&format!("{}: '{}'", tr("Nessuna carta presente nel lettore", "No card present in reader"), reader));
-
-                        t_id_poll.clear();
-                        t_cert_poll.clear();
-                        t_pin_poll.set_enabled(false);
-                        t_hw_poll.clear();
-                    }
-                }
-                CardState::NoReader => {
-                    let prev = last_serial_poll.borrow().clone();
-                    if prev.is_some() {
-                        *last_serial_poll.borrow_mut() = None;
-                        *cur_st_poll.borrow_mut() = None;
-
-                        sb_box_poll.remove_css_class("status-banner-inserted");
-                        sb_box_poll.remove_css_class("status-banner-absent");
-                        sb_box_poll.add_css_class("status-banner-noreader");
-
-                        sb_icon_poll.set_icon_name(Some("dialog-error-symbolic"));
-                        sb_title_poll.set_label(tr("Nessun Lettore Rilevato", "No Reader Detected"));
-                        sb_sub_poll.set_label(tr("Verificare che il lettore smart card sia collegato via USB.", "Verify that the smart card reader is connected via USB."));
-
-                        t_id_poll.clear();
-                        t_cert_poll.clear();
-                        t_pin_poll.set_enabled(false);
-                        t_hw_poll.clear();
-                    }
-                }
-            }
-
-            glib::ControlFlow::Continue
+        let stop_on_close = stop_monitor.clone();
+        let wait_on_close = pcsc_wait_handle.clone();
+        window.connect_close_request(move |_| {
+            stop_on_close.store(true, Ordering::SeqCst);
+            UI_UPDATE_HANDLER.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            shutdown_pkcs11_events(&wait_on_close);
+            glib::Propagation::Proceed
         });
 
         // Handler cambio lingua a runtime
@@ -419,6 +507,7 @@ impl MainWindow {
             let sb_t = status_title.clone();
             let sb_s = status_subtitle.clone();
             let cur_s = current_state.clone();
+            let last_p_l = last_presence.clone();
             let t_id_l = tab_identity.clone();
             let t_cert_l = tab_certs.clone();
             let t_pin_l = tab_pin.clone();
@@ -454,6 +543,12 @@ impl MainWindow {
                     if let Some(card_data) = cur_s.borrow().as_ref() {
                         sb_t.set_label(&format!("{}: {}", tr("Smart Card Inserita", "Smart Card Inserted"), card_data.serial));
                         sb_s.set_label(&format!("{} | {}: {}", card_data.model.description(), tr("Lettore", "Reader"), card_data.reader));
+                    } else if matches!(*last_p_l.borrow(), Some(CardState::NoReader)) {
+                        sb_t.set_label(tr("Nessun Lettore Rilevato", "No Reader Detected"));
+                        sb_s.set_label(tr(
+                            "Verificare che il lettore smart card sia collegato via USB.",
+                            "Verify that the smart card reader is connected via USB.",
+                        ));
                     } else {
                         sb_t.set_label(tr("Nessuna Smart Card Rilevata", "No Smart Card Detected"));
                         sb_s.set_label(tr(
@@ -477,7 +572,7 @@ impl MainWindow {
         // Trigger iniziale di scansione all'avvio
         do_reload();
 
-        log_fn("info", tr("Gestore Smart Card v0.2.1 avviato con successo.", "Smart Card Manager v0.2.1 started successfully."));
+        log_fn("info", tr("Gestore Smart Card v0.2.2 avviato con successo.", "Smart Card Manager v0.2.2 started successfully."));
         window.present();
     }
 }
